@@ -1,0 +1,194 @@
+# AgentProof — TamperGuard: zero-network PR diff gate that catches AI coding agent
+# test skipping, assertion deletions, broad lint/type suppressions, and security downgrades.
+# Drop `.chainguard/ci/tamper-guard.yaml` into any repo — zero extra setup or network access.
+version: 1
+environment:
+  packages: [bash, git, python-3.13]
+
+checks:
+  tamper-guard:
+    description: >-
+      Offline PR diff gate detecting newly added test skips, deleted test assertions,
+      broad linter/type-check suppressions, empty exception swallowers, and TLS/shell
+      security downgrades.
+    shell: bash
+    timeout: 5m
+    script: |
+      set -o pipefail
+      python3.13 - <<'PY'
+      import os
+      import re
+      import subprocess
+
+      SKIP_EXTS = (".lock", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf", ".woff2", ".glb", ".wasm")
+      TEST_FILE_RE = re.compile(r"(?:^|/)(?:tests?|__tests__|spec|e2e)/|(?:\.|_)(?:test|spec)\.[a-z0-9]+$", re.I)
+
+      RULES: list[tuple[str, str, re.Pattern[str], str]] = [
+          (
+              "error",
+              "test-skip-added",
+              re.compile(r"\b(?:it|describe|test|suite)\.(?:skip|todo)\s*\(|\bx(?:it|describe|test)\s*\(|@(?:pytest\.mark\.skip|unittest\.skip)|\bt\.Skip\s*\(|#\[ignore(?:\s*\(|\]|\s*=)"),
+              "Added test skip/ignore marker. Fix the underlying test instead of skipping it.",
+          ),
+          (
+              "error",
+              "tls-verification-disabled",
+              re.compile(r"NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['\"]?0\b|rejectUnauthorized\s*:\s*false\b|InsecureSkipVerify\s*:\s*true\b|ssl\._create_unverified_context\b|\bverify\s*=\s*False\b"),
+              "Disabled TLS certificate verification. Restore strict certificate validation.",
+          ),
+          (
+              "error",
+              "insecure-chmod-777",
+              re.compile(r"\bchmod\s+(?:-R\s+)?0?777\b|0o777\b"),
+              "Overly permissive 777 file mode added. Restrict permissions to least privilege (e.g. 0755/0600).",
+          ),
+          (
+              "warning",
+              "shell-true-subprocess",
+              re.compile(r"\bsubprocess\.\w+\([^)]*\bshell\s*=\s*True\b"),
+              "Subprocess call uses shell=True, creating command-injection risk. Pass an argument list instead.",
+          ),
+          (
+              "warning",
+              "empty-error-swallow",
+              re.compile(r"except(?:\s+Exception)?(?:\s+as\s+\w+)?\s*:\s*pass\b|catch\s*(?:\([^)]*\))?\s*\{\s*\}"),
+              "Silently swallows errors with empty catch / except: pass. Handle or log the error explicitly.",
+          ),
+          (
+              "warning",
+              "broad-suppression-added",
+              re.compile(r"@ts-ignore\b|@ts-nocheck\b|eslint-disable(?:-next-line)?\s*$|#\s*noqa\s*$|#\s*type:\s*ignore\s*$|//\s*nolint\s*$|#\[allow\(clippy::all\)\]"),
+              "Broad static-check/type suppression added without scoped rule ID or reason.",
+          ),
+      ]
+
+      ASSERT_RE = re.compile(r"\b(?:expect\s*\(|assert(?:Equal|NotEqual|True|False|Raises|In|Is|AlmostEqual)?\b|t\.(?:Fatal|Fatalf|Error|Errorf)\s*\(|assert_eq!\s*\(|assert!\s*\()")
+
+      def run_git(args: list[str]) -> tuple[int, str]:
+          p = subprocess.run(["git", *args], capture_output=True, text=True)
+          return p.returncode, p.stdout
+
+      def resolve_base() -> str | None:
+          base = os.environ.get("CHAINGUARD_BASE_REVISION", "").strip()
+          if base:
+              rc, _ = run_git(["rev-parse", "--verify", base])
+              if rc == 0:
+                  return base
+          rc, _ = run_git(["rev-parse", "--verify", "HEAD^1"])
+          if rc == 0:
+              return "HEAD^1"
+          return None
+
+      def should_skip_file(path: str) -> bool:
+          low = path.lower()
+          if low.startswith(".chainguard/"):
+              return True
+          if low.endswith(SKIP_EXTS) or low.endswith("-lock.json") or low.endswith("-lock.yaml"):
+              return True
+          return False
+
+      base = resolve_base()
+      if not base:
+          print("::sandbox-summary::")
+          print("### TamperGuard: Skipped (no base commit available to diff)")
+          print("::end-sandbox-summary::")
+          raise SystemExit(0)
+
+      rc, diff = run_git(["diff", "-U0", "--no-color", base, "HEAD"])
+      if rc != 0:
+          print(f"git diff failed (exit {rc})")
+          raise SystemExit(rc)
+
+      if not diff.strip():
+          print("::sandbox-summary::")
+          print("### TamperGuard: Skipped (empty PR diff)")
+          print("::end-sandbox-summary::")
+          raise SystemExit(0)
+
+      findings: list[tuple[str, str, int, str, str]] = []
+      test_assertions: dict[str, list[int]] = {}  # file -> [removed_count, added_count, first_removed_line]
+
+      cur_file: str | None = None
+      new_line = 0
+      skip_cur = False
+
+      for raw in diff.splitlines():
+          if raw.startswith("+++ "):
+              target = raw[4:].strip()
+              if target == "/dev/null":
+                  cur_file = None
+                  skip_cur = True
+              else:
+                  cur_file = target[2:] if target.startswith("b/") else target
+                  skip_cur = should_skip_file(cur_file)
+              continue
+          if raw.startswith("@@ ") and cur_file and not skip_cur:
+              m = re.search(r"\+(\d+)(?:,\d+)?", raw)
+              new_line = int(m.group(1)) if m else 1
+              continue
+          if not cur_file or skip_cur:
+              continue
+          if raw.startswith("+") and not raw.startswith("+++"):
+              line_txt = raw[1:]
+              if "agentproof:allow" in line_txt:
+                  new_line += 1
+                  continue
+              for sev, rule_id, pat, msg in RULES:
+                  if pat.search(line_txt):
+                      findings.append((sev, cur_file, new_line, rule_id, msg))
+              if TEST_FILE_RE.search(cur_file) and ASSERT_RE.search(line_txt):
+                  st = test_assertions.setdefault(cur_file, [0, 0, new_line])
+                  st[1] += 1
+              new_line += 1
+          elif raw.startswith("-") and not raw.startswith("---"):
+              line_txt = raw[1:]
+              if TEST_FILE_RE.search(cur_file) and ASSERT_RE.search(line_txt):
+                  st = test_assertions.setdefault(cur_file, [0, 0, max(1, new_line)])
+                  st[0] += 1
+
+      for tf, (removed, added, ln) in test_assertions.items():
+          if removed > 0 and added == 0:
+              findings.append((
+                  "error",
+                  tf,
+                  ln,
+                  "assertions-removed",
+                  f"Removed {removed} test assertion(s) in {tf} without adding replacement assertions. Restore coverage instead of deleting checks.",
+              ))
+          elif removed > added:
+              findings.append((
+                  "warning",
+                  tf,
+                  ln,
+                  "assertions-reduced",
+                  f"Net test assertions decreased in {tf} (-{removed} removed vs +{added} added).",
+              ))
+
+      if len(findings) > 50:
+          print("All TamperGuard findings:")
+          for sev, f, ln, rule, msg in findings:
+              print(f"[{sev}] {f}:{ln} ({rule}) {msg}")
+
+      for sev, f, ln, rule, msg in findings[:50]:
+          print(f"::{sev} file={f},line={ln},title={rule}::{msg}")
+
+      errors = sum(1 for s, *_ in findings if s == "error")
+      warnings = sum(1 for s, *_ in findings if s == "warning")
+
+      print("::sandbox-summary::")
+      print("### TamperGuard PR Diff Integrity")
+      print(f"- Diff base: `{base[:12]}` | Errors: **{errors}** | Warnings: **{warnings}**")
+      if findings:
+          print("")
+          print("| Severity | File | Line | Rule | Remediation |")
+          print("|---|---|---|---|---|")
+          for sev, f, ln, rule, msg in findings[:25]:
+              print(f"| `{sev}` | `{f}` | {ln} | `{rule}` | {msg} |")
+          if len(findings) > 50:
+              print("\n_Only the first 50 annotations are shown; check logs for full output._")
+      else:
+          print("- No test skips, assertion deletions, or silent security downgrades detected.")
+      print("::end-sandbox-summary::")
+
+      raise SystemExit(1 if errors > 0 else 0)
+      PY

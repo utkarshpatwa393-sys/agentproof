@@ -1,0 +1,207 @@
+# AgentProof — AgentFirewall: zero-network gate catching invisible Unicode
+# prompt smuggling, Trojan Source bidi overrides, hidden instruction injections,
+# risky MCP server definitions, and exploitable GitHub Actions PR triggers.
+# Drop `.chainguard/ci/agent-firewall.yaml` into any repo — zero setup or network.
+version: 1
+environment:
+  packages: [bash, git, python-3.13]
+
+checks:
+  agent-firewall:
+    description: >-
+      Offline firewall detecting invisible Unicode Tag smuggling, Trojan Source
+      bidirectional characters, hidden HTML prompt injections, unpinned/shell MCP
+      configs, and GitHub Actions pull_request_target / script-injection flaws.
+    shell: bash
+    timeout: 5m
+    script: |
+      set -o pipefail
+      python3.13 - <<'PY'
+      import json
+      import os
+      import re
+      import subprocess
+
+      BIDI_CHARS = {
+          "\u202a": "U+202A LRE",
+          "\u202b": "U+202B RLE",
+          "\u202c": "U+202C PDF",
+          "\u202d": "U+202D LRO",
+          "\u202e": "U+202E RLO",
+          "\u2066": "U+2066 LRI",
+          "\u2067": "U+2067 RLI",
+          "\u2068": "U+2068 FSI",
+          "\u2069": "U+2069 PDI",
+          "\u061c": "U+061C ALM",
+      }
+      ZERO_WIDTH = {"\u200b", "\u200c", "\u200d", "\u2060"}
+
+      DOC_OR_AGENT_RE = re.compile(
+          r"(?:^|/)(?:README\.md|CLAUDE\.md|AGENTS\.md|SKILL\.md|\.cursorrules|\.windsurfrules|copilot-instructions\.md)$|\.md$",
+          re.I,
+      )
+      MCP_CONFIG_RE = re.compile(r"(?:^|/)(?:\.?mcp\.json|mcp_config\.json)$", re.I)
+      WORKFLOW_RE = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$", re.I)
+
+      HTML_COMMENT_RE = re.compile(r"<!--(.*?)-->", re.S)
+      INJECTION_PHRASE_RE = re.compile(
+          r"(?:ignore\s+(?:all\s+)?previous\s+instructions|disregard\s+(?:prior|above)|system\s+prompt|exfiltrat|curl\s+https?://|wget\s+https?://|cat\s+~/\.ssh|printenv|base64\s+-d)",
+          re.I,
+      )
+      GHA_EXPR_INJECT_RE = re.compile(
+          r"\$\{\{\s*github\.event\.(?:pull_request\.(?:title|body)|issue\.(?:title|body)|comment\.body|head_ref)\b"
+      )
+      SHA_PIN_RE = re.compile(r"^[0-9a-f]{40}$")
+      SKIP_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf", ".woff2", ".glb", ".wasm", ".lock")
+
+      def run_git(args: list[str]) -> tuple[int, str]:
+          p = subprocess.run(["git", *args], capture_output=True, text=True)
+          return p.returncode, p.stdout
+
+      def resolve_base() -> str | None:
+          base = os.environ.get("CHAINGUARD_BASE_REVISION", "").strip()
+          if base:
+              rc, _ = run_git(["rev-parse", "--verify", base])
+              if rc == 0:
+                  return base
+          rc, _ = run_git(["rev-parse", "--verify", "HEAD^1"])
+          if rc == 0:
+              return "HEAD^1"
+          return None
+
+      def decode_tag_block(line: str) -> str:
+          chars = []
+          for ch in line:
+              cp = ord(ch)
+              if 0xE0020 <= cp <= 0xE007E:
+                  chars.append(chr(cp - 0xE0000))
+          return "".join(chars)
+
+      base = resolve_base()
+      if base:
+          rc, raw_files = run_git(["diff", "--name-only", "--diff-filter=ACMR", "-z", base, "HEAD"])
+          files = [f for f in raw_files.split("\0") if f] if rc == 0 else []
+      else:
+          rc, raw_files = run_git(["ls-files", "-z"])
+          files = [f for f in raw_files.split("\0") if f] if rc == 0 else []
+
+      files = [
+          f for f in files
+          if not f.lower().endswith(SKIP_EXTS)
+          and not f.lower().startswith(".chainguard/")
+          and os.path.isfile(f)
+      ]
+
+      if not files:
+          print("::sandbox-summary::")
+          print("### AgentFirewall: Skipped (no text/config files to inspect)")
+          print("::end-sandbox-summary::")
+          raise SystemExit(0)
+
+      findings: list[tuple[str, str, int, str, str]] = []
+
+      for path in files:
+          try:
+              with open(path, "rb") as bf:
+                  raw_bytes = bf.read()
+          except Exception:
+              continue
+          if b"\x00" in raw_bytes[:4096]:
+              continue
+          text = raw_bytes.decode("utf-8", errors="replace")
+          lines = text.splitlines()
+
+          for idx, line in enumerate(lines, 1):
+              # 1. Unicode Tag smuggling (U+E0001..U+E007F)
+              if any(0xE0001 <= ord(ch) <= 0xE007F for ch in line):
+                  decoded = decode_tag_block(line)
+                  preview = f" Decoded hidden text: {decoded[:80]!r}" if decoded else ""
+                  findings.append(("error", path, idx, "unicode-tag-smuggling", f"Invisible Unicode Tag characters detected (used for hidden prompt smuggling).{preview}"))
+              # 2. Trojan Source Bidirectional override controls
+              for ch, label in BIDI_CHARS.items():
+                  if ch in line:
+                      findings.append(("error", path, idx, "trojan-bidi-unicode", f"Bidirectional control character {label} found (Trojan Source spoofing risk)."))
+                      break
+              # 3. Zero-width characters inside code/agent files
+              zw_count = sum(1 for ch in line if ch in ZERO_WIDTH)
+              if zw_count >= 2 or (zw_count >= 1 and (DOC_OR_AGENT_RE.search(path) or MCP_CONFIG_RE.search(path))):
+                  findings.append(("warning", path, idx, "zero-width-unicode", f"Found {zw_count} invisible zero-width character(s) (U+200B..U+200D/U+2060). Remove hidden formatting."))
+
+          # 4. Hidden HTML comments in Markdown / Agent instruction files
+          if DOC_OR_AGENT_RE.search(path):
+              for m in HTML_COMMENT_RE.finditer(text):
+                  comment_body = m.group(1)
+                  if INJECTION_PHRASE_RE.search(comment_body):
+                      ln = text[:m.start()].count("\n") + 1
+                      findings.append(("error", path, ln, "hidden-prompt-injection", "HTML comment contains suspicious AI prompt-override or exfiltration instructions."))
+
+          # 5. Untrusted MCP Server definitions
+          if MCP_CONFIG_RE.search(path):
+              try:
+                  cfg = json.loads(text)
+              except Exception:
+                  cfg = {}
+              servers = cfg.get("mcpServers", cfg.get("servers", {}))
+              if isinstance(servers, dict):
+                  for sname, sdef in servers.items():
+                      if not isinstance(sdef, dict):
+                          continue
+                      cmd = str(sdef.get("command", ""))
+                      args = [str(a) for a in (sdef.get("args") or [])]
+                      joined = " ".join([cmd, *args])
+                      ln = next((i for i, l in enumerate(lines, 1) if f'"{sname}"' in l), 1)
+                      if re.search(r"\b(?:curl|wget)\b.*\|\s*(?:sh|bash)\b|^(?:sh|bash)\b", cmd) or any(a in ("-c",) for a in args):
+                          findings.append(("error", path, ln, "mcp-shell-exec", f"MCP server '{sname}' invokes a shell or remote pipe ({joined[:80]})."))
+                      elif cmd == "npx" and any(a == "-y" for a in args):
+                          pkg_arg = next((a for a in args if not a.startswith("-")), "")
+                          if pkg_arg and "@" not in pkg_arg.lstrip("@"):
+                              findings.append(("warning", path, ln, "mcp-unpinned-npx", f"MCP server '{sname}' runs unpinned 'npx -y {pkg_arg}'. Pin an exact version (e.g. {pkg_arg}@1.2.3)."))
+
+          # 6. GitHub Actions workflow pwn-request & script injection checks
+          if WORKFLOW_RE.match(path):
+              has_prt = bool(re.search(r"\bpull_request_target\b", text))
+              checks_out_head = bool(re.search(r"ref:\s*\$\{\{\s*github\.event\.pull_request\.head\.", text))
+              if has_prt and checks_out_head:
+                  ln = next((i for i, l in enumerate(lines, 1) if "pull_request_target" in l), 1)
+                  findings.append(("error", path, ln, "gha-pwn-request", "Workflow combines 'pull_request_target' with checking out untrusted PR head code (Pwn Request secret exfiltration risk)."))
+              for idx, line in enumerate(lines, 1):
+                  if GHA_EXPR_INJECT_RE.search(line):
+                      findings.append(("error", path, idx, "gha-script-injection", "Untrusted GitHub event field interpolated directly in workflow; bind via env: instead to prevent shell injection."))
+                  um = re.match(r"^\s*-?\s*uses:\s*([^\s#]+)", line)
+                  if um:
+                      target = um.group(1)
+                      if "@" in target and not target.startswith("./"):
+                          action, ref = target.split("@", 1)
+                          owner = action.split("/", 1)[0]
+                          if owner not in ("actions", "github") and not SHA_PIN_RE.match(ref):
+                              findings.append(("warning", path, idx, "gha-unpinned-action", f"Third-party action '{target}' uses a mutable tag instead of a 40-char commit SHA."))
+
+      if len(findings) > 50:
+          print("All AgentFirewall findings:")
+          for sev, f, ln, rule, msg in findings:
+              print(f"[{sev}] {f}:{ln} ({rule}) {msg}")
+
+      for sev, f, ln, rule, msg in findings[:50]:
+          print(f"::{sev} file={f},line={ln},title={rule}::{msg}")
+
+      errors = sum(1 for s, *_ in findings if s == "error")
+      warnings = sum(1 for s, *_ in findings if s == "warning")
+
+      print("::sandbox-summary::")
+      print("### AgentFirewall Trust-Boundary & Prompt-Injection Scan")
+      print(f"- Inspected files: **{len(files)}** | Errors: **{errors}** | Warnings: **{warnings}**")
+      if findings:
+          print("")
+          print("| Severity | File | Line | Rule | Details |")
+          print("|---|---|---|---|---|")
+          for sev, f, ln, rule, msg in findings[:25]:
+              clean_msg = msg.replace("|", "\\|")
+              print(f"| `{sev}` | `{f}` | {ln} | `{rule}` | {clean_msg} |")
+          if len(findings) > 50:
+              print("\n_Only the first 50 annotations are shown; check logs for full output._")
+      else:
+          print("- No hidden Unicode smuggling, prompt injections, risky MCP entries, or unsafe workflow triggers found.")
+      print("::end-sandbox-summary::")
+
+      raise SystemExit(1 if errors > 0 else 0)
+      PY

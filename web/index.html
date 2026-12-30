@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>AgentProof Policy Studio — Chainguard Checks Simulator</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="shield" aria-hidden="true">AP</span>
+        <div>
+          <h1>AgentProof Policy Studio</h1>
+          <p>Zero-dependency Chainguard Checks for AI-era PR supply-chain security</p>
+        </div>
+      </div>
+      <nav aria-label="Quick links" class="nav-links">
+        <a href="#simulator">PR Simulator</a>
+        <a href="#policy">YAML Generator</a>
+      </nav>
+    </header>
+
+    <main class="container">
+      <section id="simulator" aria-labelledby="sim-heading" class="card">
+        <div class="section-head">
+          <div>
+            <h2 id="sim-heading">1. Live PR Threat Simulator</h2>
+            <p class="muted">Test a PR diff, dependency manifest, MCP config, or workflow against all three Chainguard Checks.</p>
+          </div>
+          <div class="preset-bar" role="group" aria-label="Load attack scenario">
+            <button type="button" class="btn-secondary" data-preset="slopsquat">Slopsquat Dep</button>
+            <button type="button" class="btn-secondary" data-preset="tamper">Agent Test Skip</button>
+            <button type="button" class="btn-secondary" data-preset="unicode">Unicode Smuggling</button>
+            <button type="button" class="btn-secondary" data-preset="clean">Clean PR</button>
+          </div>
+        </div>
+
+        <form id="sim-form" novalidate>
+          <div class="grid-two">
+            <div class="field">
+              <label for="sim-filename">Target file path <span aria-hidden="true">*</span></label>
+              <input
+                type="text"
+                id="sim-filename"
+                name="filename"
+                value="requirements.txt"
+                required
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                aria-describedby="sim-file-help"
+              />
+              <span id="sim-file-help" class="hint">Examples: package.json, requirements.txt, CLAUDE.md, .mcp.json, app.test.ts</span>
+            </div>
+
+            <div class="field">
+              <label for="sim-check-mode">Validation scope</label>
+              <select id="sim-check-mode" name="scope">
+                <option value="all">Run all 3 checks (SlopGuard + TamperGuard + AgentFirewall)</option>
+                <option value="slopguard">SlopGuard only (dependencies &amp; typosquats)</option>
+                <option value="tamper">TamperGuard only (test skips &amp; downgrades)</option>
+                <option value="firewall">AgentFirewall only (Unicode, prompt injection, MCP, GHA)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="sim-content">Added PR content / manifest lines <span aria-hidden="true">*</span></label>
+            <textarea
+              id="sim-content"
+              name="content"
+              rows="7"
+              required
+              spellcheck="false"
+              aria-describedby="sim-content-help"
+            ></textarea>
+            <span id="sim-content-help" class="hint">Simulates added lines in a pull request and checks exact line annotations.</span>
+          </div>
+
+          <div class="actions">
+            <button type="submit" id="run-sim-btn" class="btn-primary">Run AgentProof Simulation</button>
+            <span id="sim-status" role="status" aria-live="polite" class="status-text"></span>
+          </div>
+        </form>
+
+        <div id="results-region" class="results-wrap hidden">
+          <div class="summary-banner" id="summary-banner"></div>
+          <div tabindex="0" role="region" aria-labelledby="findings-caption" class="table-wrapper">
+            <table>
+              <caption id="findings-caption">Detected Chainguard Check Annotations</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Severity</th>
+                  <th scope="col">File</th>
+                  <th scope="col">Line</th>
+                  <th scope="col">Rule</th>
+                  <th scope="col">Details</th>
+                </tr>
+              </thead>
+              <tbody id="findings-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="policy" aria-labelledby="policy-heading" class="card">
+        <div class="section-head">
+          <div>
+            <h2 id="policy-heading">2. Custom `.chainguard/ci/` Policy Generator</h2>
+            <p class="muted">Configure thresholds and download drop-in YAML for any repository.</p>
+          </div>
+        </div>
+
+        <form id="policy-form">
+          <fieldset class="fieldset">
+            <legend>Enabled Checks &amp; Enforcement</legend>
+            <div class="check-grid">
+              <label class="checkbox-row" for="cfg-slop">
+                <input type="checkbox" id="cfg-slop" checked />
+                <span><strong>SlopGuard</strong> — Slopsquatting, age gate &amp; typosquats</span>
+              </label>
+              <label class="checkbox-row" for="cfg-tamper">
+                <input type="checkbox" id="cfg-tamper" checked />
+                <span><strong>TamperGuard</strong> — Test skips, removed assertions &amp; TLS downgrades</span>
+              </label>
+              <label class="checkbox-row" for="cfg-firewall">
+                <input type="checkbox" id="cfg-firewall" checked />
+                <span><strong>AgentFirewall</strong> — Hidden Unicode, MCP &amp; Actions Pwn-Request</span>
+              </label>
+              <label class="checkbox-row" for="cfg-advisory">
+                <input type="checkbox" id="cfg-advisory" />
+                <span><strong>Advisory mode</strong> — Annotate PRs without blocking merges</span>
+              </label>
+            </div>
+          </fieldset>
+
+          <div class="grid-two">
+            <div class="field">
+              <label for="cfg-age">Minimum package age (days): <strong id="cfg-age-val">30</strong></label>
+              <input type="range" id="cfg-age" min="7" max="180" value="30" />
+            </div>
+            <div class="field">
+              <label for="cfg-allowlist">Allowlisted internal packages (comma-separated)</label>
+              <input
+                type="text"
+                id="cfg-allowlist"
+                placeholder="@myorg/sdk, internal-utils"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+              />
+            </div>
+          </div>
+
+          <div class="actions">
+            <button type="button" id="copy-yaml-btn" class="btn-secondary">Copy Generated YAML</button>
+            <button type="button" id="download-yaml-btn" class="btn-primary">Download agentproof.yaml</button>
+            <span id="policy-status" role="status" aria-live="polite" class="status-text"></span>
+          </div>
+        </form>
+
+        <pre class="yaml-preview"><code id="yaml-output"></code></pre>
+      </section>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

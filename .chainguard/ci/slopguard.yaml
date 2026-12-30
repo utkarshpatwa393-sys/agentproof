@@ -1,0 +1,492 @@
+# AgentProof — SlopGuard: catches AI-hallucinated (slopsquatted) packages,
+# newly registered dependencies, typosquats, and dangerous install hooks in PR diffs.
+# Drop `.chainguard/ci/slopguard.yaml` into any repo — zero extra setup required.
+# To warn without blocking merges at first, add `advisory: true` under `slopguard`.
+version: 1
+environment:
+  packages: [bash, git, python-3.13]
+
+checks:
+  slopguard:
+    description: >-
+      Checks newly added dependencies in PR diffs for non-existent (slopsquatted)
+      packages, freshly created packages, offline typosquats, unpinned URLs,
+      and new npm install lifecycle hooks.
+    shell: bash
+    timeout: 5m
+    network:
+      egress:
+        - registry.npmjs.org # Verify npm package existence and creation age
+        - pypi.org # Verify PyPI package existence and earliest upload age
+        - crates.io # Verify Cargo crate existence and creation age
+        - proxy.golang.org # Verify Go module existence
+    script: |
+      set -o pipefail
+      python3.13 - <<'PY'
+      import json
+      import os
+      import re
+      import subprocess
+      import tomllib
+      import urllib.error
+      import urllib.parse
+      import urllib.request
+      from datetime import datetime, timezone
+
+      MIN_AGE_DAYS = int(os.environ.get("SLOPGUARD_MIN_AGE_DAYS", "30"))
+      FAIL_AGE_DAYS = int(os.environ.get("SLOPGUARD_FAIL_AGE_DAYS", "14"))
+      OFFLINE = os.environ.get("SLOPGUARD_OFFLINE", "0") == "1"
+      ALLOWLIST = {
+          x.strip().lower()
+          for x in os.environ.get("SLOPGUARD_ALLOWLIST", "").split(",")
+          if x.strip()
+      }
+
+      TOP_PACKAGES = {
+          "npm": [
+              "react", "react-dom", "next", "typescript", "vite", "tailwindcss",
+              "eslint", "prettier", "lodash", "axios", "express", "zod", "chalk",
+              "commander", "dotenv", "uuid", "dayjs", "moment", "date-fns",
+              "lucide-react", "zustand", "playwright", "vitest", "jest", "webpack",
+              "esbuild", "rollup", "fastify", "mongoose", "prisma", "drizzle-orm",
+              "nodemailer", "jsonwebtoken", "bcryptjs", "cors", "helmet", "morgan",
+              "socket.io", "ws", "cheerio", "puppeteer", "glob", "minimist", "yargs",
+              "inquirer", "ora", "execa", "cross-env", "rimraf", "tsup", "tsx",
+              "stripe", "openai", "anthropic", "@anthropic-ai/sdk",
+          ],
+          "pypi": [
+              "requests", "urllib3", "certifi", "charset-normalizer", "idna",
+              "numpy", "pandas", "scipy", "scikit-learn", "matplotlib", "seaborn",
+              "torch", "transformers", "fastapi", "uvicorn", "flask", "django",
+              "pydantic", "sqlalchemy", "alembic", "httpx", "aiohttp", "pytest",
+              "pytest-asyncio", "ruff", "mypy", "black", "isort", "click", "typer",
+              "rich", "pyyaml", "python-dotenv", "cryptography", "pyjwt", "bcrypt",
+              "passlib", "boto3", "botocore", "pillow", "beautifulsoup4", "lxml",
+              "openai", "anthropic", "langchain", "tiktoken", "celery", "redis",
+              "psycopg2-binary", "pymongo", "jinja2", "gunicorn", "tenacity",
+          ],
+          "cargo": [
+              "serde", "serde_json", "tokio", "reqwest", "clap", "anyhow",
+              "thiserror", "tracing", "axum", "actix-web", "sqlx", "rand",
+              "chrono", "uuid", "regex", "hyper", "futures", "rayon", "log",
+              "env_logger", "tonic", "prost", "tower", "bytes",
+          ],
+      }
+
+      MANIFEST_NAMES = {
+          "package.json", "cargo.toml", "go.mod", "pyproject.toml",
+      }
+
+      def is_manifest(path: str) -> bool:
+          name = os.path.basename(path).lower()
+          return name in MANIFEST_NAMES or (
+              name.startswith("requirements") and name.endswith(".txt")
+          )
+
+      def run_git(args: list[str]) -> tuple[int, str]:
+          p = subprocess.run(["git", *args], capture_output=True, text=True)
+          return p.returncode, p.stdout
+
+      def resolve_base() -> str | None:
+          base = os.environ.get("CHAINGUARD_BASE_REVISION", "").strip()
+          if base:
+              rc, _ = run_git(["rev-parse", "--verify", base])
+              if rc == 0:
+                  return base
+          rc, _ = run_git(["rev-parse", "--verify", "HEAD^1"])
+          if rc == 0:
+              return "HEAD^1"
+          return None
+
+      def read_file_at(rev: str | None, path: str) -> str | None:
+          if rev is None:
+              if not os.path.isfile(path):
+                  return None
+              with open(path, "r", encoding="utf-8", errors="replace") as f:
+                  return f.read()
+          rc, out = run_git(["show", f"{rev}:{path}"])
+          return out if rc == 0 else None
+
+      def damerau_levenshtein(a: str, b: str) -> int:
+          la, lb = len(a), len(b)
+          d = [[0] * (lb + 1) for _ in range(la + 1)]
+          for i in range(la + 1):
+              d[i][0] = i
+          for j in range(lb + 1):
+              d[0][j] = j
+          for i in range(1, la + 1):
+              for j in range(1, lb + 1):
+                  cost = 0 if a[i - 1] == b[j - 1] else 1
+                  val = min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
+                  if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                      val = min(val, d[i - 2][j - 2] + 1)
+                  d[i][j] = val
+          return d[la][lb]
+
+      def find_typosquat(eco: str, pkg: str) -> str | None:
+          low = pkg.lower()
+          candidates = TOP_PACKAGES.get(eco, [])
+          if low in candidates or len(low) < 5:
+              return None
+          # Ignore scoped npm packages unless unscoped part matches closely? Keep scoped safe.
+          if eco == "npm" and low.startswith("@"):
+              return None
+          for popular in candidates:
+              if len(popular) < 5 or low == popular:
+                  continue
+              if abs(len(low) - len(popular)) <= 1 and damerau_levenshtein(low, popular) == 1:
+                  return popular
+          return None
+
+      def find_line(text: str, needle: str, fallback: int = 1) -> int:
+          for idx, line in enumerate(text.splitlines(), 1):
+              if needle in line:
+                  return idx
+          return fallback
+
+      def parse_npm(old_txt: str | None, new_txt: str, path: str) -> tuple[list[tuple[str, str, int]], list[tuple[str, str, int]]]:
+          added: list[tuple[str, str, int]] = []
+          hooks: list[tuple[str, str, int]] = []
+          try:
+              new_data = json.loads(new_txt)
+          except Exception as exc:
+              return [], [("invalid-json", f"Invalid JSON in {path}: {exc}", 1)]
+          old_data = {}
+          if old_txt:
+              try:
+                  old_data = json.loads(old_txt)
+              except Exception:
+                  old_data = {}
+          sections = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+          old_deps: dict[str, str] = {}
+          for sec in sections:
+              val = old_data.get(sec)
+              if isinstance(val, dict):
+                  old_deps.update({str(k): str(v) for k, v in val.items()})
+          for sec in sections:
+              val = new_data.get(sec)
+              if not isinstance(val, dict):
+                  continue
+              for k, v in val.items():
+                  name, spec = str(k), str(v)
+                  if name not in old_deps or old_deps[name] != spec:
+                      ln = find_line(new_txt, f'"{name}"')
+                      added.append((name, spec, ln))
+          old_scripts = old_data.get("scripts") if isinstance(old_data.get("scripts"), dict) else {}
+          new_scripts = new_data.get("scripts") if isinstance(new_data.get("scripts"), dict) else {}
+          for hook in ("preinstall", "install", "postinstall", "prepare"):
+              if hook in new_scripts and new_scripts[hook] != old_scripts.get(hook):
+                  ln = find_line(new_txt, f'"{hook}"')
+                  hooks.append((hook, str(new_scripts[hook]), ln))
+          return added, hooks
+
+      def parse_req_lines(txt: str | None) -> list[tuple[str, str, int]]:
+          if not txt:
+              return []
+          out = []
+          for idx, raw in enumerate(txt.splitlines(), 1):
+              line = raw.split("#", 1)[0].strip()
+              if not line or line.startswith("-"):
+                  continue
+              if line.startswith(("http://", "https://", "git+")):
+                  out.append((line, line, idx))
+                  continue
+              m = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]*)", line)
+              if m:
+                  out.append((m.group(1), line, idx))
+          return out
+
+      def parse_pyproject_deps(txt: str | None) -> dict[str, tuple[str, int]]:
+          if not txt:
+              return {}
+          try:
+              data = tomllib.loads(txt)
+          except Exception:
+              return {}
+          raw_items: list[str] = []
+          proj = data.get("project", {})
+          if isinstance(proj, dict):
+              deps = proj.get("dependencies", [])
+              if isinstance(deps, list):
+                  raw_items.extend(str(x) for x in deps)
+              opt = proj.get("optional-dependencies", {})
+              if isinstance(opt, dict):
+                  for grp in opt.values():
+                      if isinstance(grp, list):
+                          raw_items.extend(str(x) for x in grp)
+          groups = data.get("dependency-groups", {})
+          if isinstance(groups, dict):
+              for grp in groups.values():
+                  if isinstance(grp, list):
+                      raw_items.extend(str(x) for x in grp if isinstance(x, str))
+          res: dict[str, tuple[str, int]] = {}
+          for item in raw_items:
+              m = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]*)", item.strip())
+              if m:
+                  name = m.group(1)
+                  res[name.lower()] = (name, find_line(txt, name))
+          poetry = data.get("tool", {}).get("poetry", {}).get("dependencies", {})
+          if isinstance(poetry, dict):
+              for k, v in poetry.items():
+                  if str(k).lower() == "python":
+                      continue
+                  res[str(k).lower()] = (str(k), find_line(txt, str(k)))
+          return res
+
+      def parse_cargo_deps(txt: str | None) -> dict[str, tuple[str, str, int]]:
+          if not txt:
+              return {}
+          try:
+              data = tomllib.loads(txt)
+          except Exception:
+              return {}
+          res: dict[str, tuple[str, str, int]] = {}
+          for sec in ("dependencies", "dev-dependencies", "build-dependencies"):
+              tbl = data.get(sec, {})
+              if isinstance(tbl, dict):
+                  for k, v in tbl.items():
+                      spec = v if isinstance(v, str) else json.dumps(v, sort_keys=True)
+                      res[str(k)] = (str(k), spec, find_line(txt, str(k)))
+          return res
+
+      def parse_gomod(txt: str | None) -> dict[str, tuple[str, int]]:
+          if not txt:
+              return {}
+          res: dict[str, tuple[str, int]] = {}
+          in_block = False
+          for idx, raw in enumerate(txt.splitlines(), 1):
+              line = raw.split("//", 1)[0].strip()
+              if not line:
+                  continue
+              if line.startswith("require ("):
+                  in_block = True
+                  continue
+              if in_block and line == ")":
+                  in_block = False
+                  continue
+              if line.startswith("require "):
+                  parts = line[len("require "):].split()
+                  if len(parts) >= 2:
+                      res[parts[0]] = (parts[1], idx)
+              elif in_block:
+                  parts = line.split()
+                  if len(parts) >= 2:
+                      res[parts[0]] = (parts[1], idx)
+          return res
+
+      def fetch_json(url: str, headers: dict[str, str] | None = None) -> tuple[int, dict | None, str | None]:
+          req = urllib.request.Request(url, headers={"User-Agent": "AgentProof-Chainguard-Check/1.0", **(headers or {})})
+          try:
+              with urllib.request.urlopen(req, timeout=10) as resp:
+                  return resp.status, json.loads(resp.read().decode("utf-8", "replace")), None
+          except urllib.error.HTTPError as e:
+              return e.code, None, str(e)
+          except Exception as e:
+              return 0, None, str(e)
+
+      def check_registry(eco: str, pkg: str) -> tuple[str, str, str] | None:
+          """Returns (severity, rule_id, message) or None."""
+          if OFFLINE or pkg.lower() in ALLOWLIST:
+              return None
+          now = datetime.now(timezone.utc)
+          if eco == "npm":
+              encoded = urllib.parse.quote(pkg, safe="@/")
+              code, data, err = fetch_json(f"https://registry.npmjs.org/{encoded}")
+              if code == 404:
+                  return ("error", "slopsquat-nonexistent", f"npm package '{pkg}' returned 404 Not Found — possible AI hallucination / slopsquatting target.")
+              if code == 200 and isinstance(data, dict):
+                  created_raw = (data.get("time") or {}).get("created")
+                  if created_raw:
+                      dt = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+                      age = (now - dt).days
+                      if age < FAIL_AGE_DAYS:
+                          return ("error", "slopsquat-new-package", f"npm package '{pkg}' was created only {age} day(s) ago (< {FAIL_AGE_DAYS}d threshold). Verify publisher before merging.")
+                      if age < MIN_AGE_DAYS:
+                          return ("warning", "new-package", f"npm package '{pkg}' is {age} day(s) old (< {MIN_AGE_DAYS}d). Confirm maintainer legitimacy.")
+              elif code == 0:
+                  return ("warning", "registry-unreachable", f"Could not verify npm package '{pkg}' ({err}).")
+          elif eco == "pypi":
+              norm = re.sub(r"[-_.]+", "-", pkg).lower()
+              code, data, err = fetch_json(f"https://pypi.org/pypi/{urllib.parse.quote(norm)}/json")
+              if code == 404:
+                  return ("error", "slopsquat-nonexistent", f"PyPI package '{pkg}' returned 404 Not Found — possible AI hallucination / slopsquatting target.")
+              if code == 200 and isinstance(data, dict):
+                  times = []
+                  for rel in (data.get("releases") or {}).values():
+                      if isinstance(rel, list):
+                          for f in rel:
+                              ts = f.get("upload_time_iso_8601")
+                              if ts:
+                                  times.append(datetime.fromisoformat(ts.replace("Z", "+00:00")))
+                  if times:
+                      age = (now - min(times)).days
+                      if age < FAIL_AGE_DAYS:
+                          return ("error", "slopsquat-new-package", f"PyPI package '{pkg}' was first published only {age} day(s) ago (< {FAIL_AGE_DAYS}d threshold).")
+                      if age < MIN_AGE_DAYS:
+                          return ("warning", "new-package", f"PyPI package '{pkg}' is {age} day(s) old (< {MIN_AGE_DAYS}d).")
+              elif code == 0:
+                  return ("warning", "registry-unreachable", f"Could not verify PyPI package '{pkg}' ({err}).")
+          elif eco == "cargo":
+              code, data, err = fetch_json(f"https://crates.io/api/v1/crates/{urllib.parse.quote(pkg)}")
+              if code == 404:
+                  return ("error", "slopsquat-nonexistent", f"Cargo crate '{pkg}' returned 404 Not Found — possible AI hallucination / slopsquatting target.")
+              if code == 200 and isinstance(data, dict):
+                  created_raw = (data.get("crate") or {}).get("created_at")
+                  if created_raw:
+                      dt = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+                      age = (now - dt).days
+                      if age < FAIL_AGE_DAYS:
+                          return ("error", "slopsquat-new-package", f"Cargo crate '{pkg}' was created only {age} day(s) ago (< {FAIL_AGE_DAYS}d threshold).")
+                      if age < MIN_AGE_DAYS:
+                          return ("warning", "new-package", f"Cargo crate '{pkg}' is {age} day(s) old (< {MIN_AGE_DAYS}d).")
+              elif code == 0:
+                  return ("warning", "registry-unreachable", f"Could not verify Cargo crate '{pkg}' ({err}).")
+          elif eco == "go":
+              escaped = re.sub(r"[A-Z]", lambda m: "!" + m.group(0).lower(), pkg)
+              req = urllib.request.Request(f"https://proxy.golang.org/{escaped}/@v/list", headers={"User-Agent": "AgentProof-Chainguard-Check/1.0"})
+              try:
+                  with urllib.request.urlopen(req, timeout=10):
+                      pass
+              except urllib.error.HTTPError as e:
+                  if e.code in (404, 410):
+                      return ("error", "slopsquat-nonexistent", f"Go module '{pkg}' was not found on proxy.golang.org (HTTP {e.code}).")
+              except Exception as e:
+                  return ("warning", "registry-unreachable", f"Could not verify Go module '{pkg}' ({e}).")
+          return None
+
+      base = resolve_base()
+      if base:
+          rc, raw_files = run_git(["diff", "--name-only", "--diff-filter=ACMR", "-z", base, "HEAD"])
+          files = [f for f in raw_files.split("\0") if f and is_manifest(f)] if rc == 0 else []
+      else:
+          rc, raw_files = run_git(["ls-files", "-z"])
+          files = [f for f in raw_files.split("\0") if f and is_manifest(f)] if rc == 0 else []
+
+      if not files:
+          print("::sandbox-summary::")
+          print("### SlopGuard: Skipped (no dependency manifest changes in this PR)")
+          print("::end-sandbox-summary::")
+          raise SystemExit(0)
+
+      findings: list[tuple[str, str, int, str, str]] = []
+      checked_deps = 0
+
+      for path in files:
+          new_txt = read_file_at(None, path)
+          if new_txt is None:
+              continue
+          old_txt = read_file_at(base, path) if base else None
+          bname = os.path.basename(path).lower()
+
+          if bname == "package.json":
+              added_deps, hooks = parse_npm(old_txt, new_txt, path)
+              for hook_name, script_cmd, ln in hooks:
+                  if hook_name == "invalid-json":
+                      findings.append(("error", path, ln, "invalid-manifest", script_cmd))
+                  else:
+                      findings.append(("warning", path, ln, "npm-install-hook", f"Added/changed npm '{hook_name}' lifecycle script ({script_cmd[:60]}). Verify it runs no untrusted commands."))
+              for pkg, spec, ln in added_deps:
+                  checked_deps += 1
+                  if spec.startswith(("http://", "git+http://")):
+                      findings.append(("error", path, ln, "insecure-dep-url", f"npm dependency '{pkg}' uses insecure non-TLS URL '{spec}'."))
+                      continue
+                  if spec.strip() in ("*", "latest"):
+                      findings.append(("warning", path, ln, "unpinned-wildcard", f"npm dependency '{pkg}' uses floating wildcard version '{spec}'. Pin a semver range."))
+                  if spec.startswith(("file:", "link:", "git+", "https://")):
+                      findings.append(("warning", path, ln, "non-registry-dep", f"npm dependency '{pkg}' resolves outside npm registry ('{spec}')."))
+                      continue
+                  typo = find_typosquat("npm", pkg)
+                  if typo:
+                      findings.append(("error", path, ln, "typosquat-suspect", f"npm package '{pkg}' is 1 character away from popular package '{typo}'. Verify spelling."))
+                  res = check_registry("npm", pkg)
+                  if res:
+                      findings.append((res[0], path, ln, res[1], res[2]))
+
+          elif bname.startswith("requirements") and bname.endswith(".txt"):
+              old_names = {n.lower() for n, _, _ in parse_req_lines(old_txt)}
+              for pkg, spec, ln in parse_req_lines(new_txt):
+                  if pkg.lower() in old_names:
+                      continue
+                  checked_deps += 1
+                  if spec.startswith(("http://", "git+http://")):
+                      findings.append(("error", path, ln, "insecure-dep-url", f"Python dependency '{spec}' uses insecure plaintext URL."))
+                      continue
+                  if spec.startswith(("https://", "git+")):
+                      findings.append(("warning", path, ln, "non-registry-dep", f"Python dependency '{spec}' resolves directly from VCS/URL instead of PyPI."))
+                      continue
+                  typo = find_typosquat("pypi", pkg)
+                  if typo:
+                      findings.append(("error", path, ln, "typosquat-suspect", f"PyPI package '{pkg}' is 1 character away from popular package '{typo}'. Verify spelling."))
+                  res = check_registry("pypi", pkg)
+                  if res:
+                      findings.append((res[0], path, ln, res[1], res[2]))
+
+          elif bname == "pyproject.toml":
+              old_map = parse_pyproject_deps(old_txt)
+              for low, (pkg, ln) in parse_pyproject_deps(new_txt).items():
+                  if low in old_map:
+                      continue
+                  checked_deps += 1
+                  typo = find_typosquat("pypi", pkg)
+                  if typo:
+                      findings.append(("error", path, ln, "typosquat-suspect", f"PyPI package '{pkg}' is 1 character away from popular package '{typo}'. Verify spelling."))
+                  res = check_registry("pypi", pkg)
+                  if res:
+                      findings.append((res[0], path, ln, res[1], res[2]))
+
+          elif bname == "cargo.toml":
+              old_map = parse_cargo_deps(old_txt)
+              for pkg, (_, spec, ln) in parse_cargo_deps(new_txt).items():
+                  if pkg in old_map:
+                      continue
+                  checked_deps += 1
+                  if '"git"' in spec and "http://" in spec:
+                      findings.append(("error", path, ln, "insecure-dep-url", f"Cargo dependency '{pkg}' uses insecure git URL."))
+                      continue
+                  typo = find_typosquat("cargo", pkg)
+                  if typo:
+                      findings.append(("error", path, ln, "typosquat-suspect", f"Cargo crate '{pkg}' is 1 character away from popular crate '{typo}'."))
+                  res = check_registry("cargo", pkg)
+                  if res:
+                      findings.append((res[0], path, ln, res[1], res[2]))
+
+          elif bname == "go.mod":
+              old_map = parse_gomod(old_txt)
+              for mod, (_, ln) in parse_gomod(new_txt).items():
+                  if mod in old_map:
+                      continue
+                  checked_deps += 1
+                  res = check_registry("go", mod)
+                  if res:
+                      findings.append((res[0], path, ln, res[1], res[2]))
+
+      if len(findings) > 50:
+          print("All SlopGuard findings:")
+          for sev, f, ln, rule, msg in findings:
+              print(f"[{sev}] {f}:{ln} ({rule}) {msg}")
+
+      for sev, f, ln, rule, msg in findings[:50]:
+          print(f"::{sev} file={f},line={ln},title={rule}::{msg}")
+
+      errors = sum(1 for s, *_ in findings if s == "error")
+      warnings = sum(1 for s, *_ in findings if s == "warning")
+
+      print("::sandbox-summary::")
+      print(f"### SlopGuard Dependency & Slopsquat Gate")
+      print(f"- Scanned manifests: **{len(files)}** | New dependencies checked: **{checked_deps}**")
+      print(f"- Errors: **{errors}** | Warnings: **{warnings}**")
+      if findings:
+          print("")
+          print("| Severity | File | Line | Rule | Details |")
+          print("|---|---|---|---|---|")
+          for sev, f, ln, rule, msg in findings[:25]:
+              clean_msg = msg.replace("|", "\\|")
+              print(f"| `{sev}` | `{f}` | {ln} | `{rule}` | {clean_msg} |")
+          if len(findings) > 50:
+              print("\n_Only the first 50 annotations are shown; check logs for full output._")
+      else:
+          print("- All newly introduced dependencies verified cleanly.")
+      print("::end-sandbox-summary::")
+
+      raise SystemExit(1 if errors > 0 else 0)
+      PY
