@@ -73,6 +73,13 @@ chainctl checks validate .
 python3 -m unittest -v tests/test_checks.py
 ```
 
+## Firedrill AI User Verification (Side Track)
+
+Policy Studio (`web/`) was tested with Firedrill AI users (`2` users per run, `--sign-in none`) across iterative fixes:
+- **Run 1 (`ab46c797`):** Caught stale preset results and placeholder `echo` commands in generated YAML ([docs/firedrill-run1-before.pdf](docs/firedrill-run1-before.pdf)).
+- **Run 2 (`e96ab1ec`):** Caught missed `U+200B` zero-width space in the web simulator and CSS grid horizontal overflow from long embedded YAML lines ([docs/firedrill-run2-bug.pdf](docs/firedrill-run2-bug.pdf)).
+- **Run 3 (`e37fbf51`):** `2 of 2` AI users completed all presets, policy customization, and `agentproof.yaml` download cleanly ([docs/firedrill-run3-pass.pdf](docs/firedrill-run3-pass.pdf)).
+
 ## License
 
 [MIT](LICENSE)
