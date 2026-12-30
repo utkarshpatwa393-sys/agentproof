@@ -134,10 +134,12 @@ export async function analyzeSubmission(
   }
 
   if (scope === 'all' || scope === 'firewall') {
+    const zeroWidthSet = new Set([0x200b, 0x200c, 0x200d, 0x2060, 0xfeff]);
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i];
       let decoded = '';
       let hasTags = false;
+      const foundZw: string[] = [];
       for (const ch of l) {
         const cp = ch.codePointAt(0) ?? 0;
         if (cp >= 0xe0001 && cp <= 0xe007f) {
@@ -148,9 +150,16 @@ export async function analyzeSubmission(
           findings.push({ severity: 'error', file, line: i + 1, rule: 'trojan-bidi-unicode', details: `Trojan Source bidirectional control U+${cp.toString(16).toUpperCase()} detected.` });
           break;
         }
+        if (zeroWidthSet.has(cp)) {
+          foundZw.push(`U+${cp.toString(16).toUpperCase()}`);
+        }
       }
       if (hasTags) {
         findings.push({ severity: 'error', file, line: i + 1, rule: 'unicode-tag-smuggling', details: `Invisible Unicode Tag characters detected.${decoded ? ` Decoded: "${decoded}"` : ''}` });
+      }
+      if (foundZw.length > 0) {
+        const uniq = [...new Set(foundZw)].join(', ');
+        findings.push({ severity: 'error', file, line: i + 1, rule: 'zero-width-unicode', details: `Invisible zero-width character(s) (${uniq}) detected — hidden formatting or identifier spoofing risk.` });
       }
       if (/<!--[\s\S]*?(ignore\s+(?:all\s+)?previous\s+instructions|system\s+prompt|exfiltrat|curl\s+https?:\/\/)[\s\S]*?-->/i.test(l)) {
         findings.push({ severity: 'error', file, line: i + 1, rule: 'hidden-prompt-injection', details: 'HTML comment contains suspicious AI prompt-override instructions.' });

@@ -181,7 +181,12 @@ function renderYamlPolicy(): string {
   const age = cfgAge.value;
   cfgAgeVal.textContent = age;
   const allow = cfgAllowlist.value.trim().replace(/"/g, '\\"');
-  const advisoryFields = cfgAdvisory.checked ? ['    advisory: true'] : [];
+  const advisoryFields = cfgAdvisory.checked
+    ? [
+        '    # advisory: true posts annotations on the PR without blocking merge',
+        '    advisory: true',
+      ]
+    : [];
 
   const checkBlocks: string[] = [];
   if (cfgSlop.checked) {

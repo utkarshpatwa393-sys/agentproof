@@ -134,13 +134,16 @@ body {
 
 .container {
   max-inline-size: 1080px;
+  inline-size: 100%;
   margin-inline: auto;
   padding: 1.5rem;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.5rem;
 }
 
 .card {
+  min-inline-size: 0;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 0.9rem;

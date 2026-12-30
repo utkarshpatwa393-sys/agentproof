@@ -122,10 +122,11 @@ checks:
                   if ch in line:
                       findings.append(("error", path, idx, "trojan-bidi-unicode", f"Bidirectional control character {label} found (Trojan Source spoofing risk)."))
                       break
-              # 3. Zero-width characters inside code/agent files
-              zw_count = sum(1 for ch in line if ch in ZERO_WIDTH)
-              if zw_count >= 2 or (zw_count >= 1 and (DOC_OR_AGENT_RE.search(path) or MCP_CONFIG_RE.search(path))):
-                  findings.append(("warning", path, idx, "zero-width-unicode", f"Found {zw_count} invisible zero-width character(s) (U+200B..U+200D/U+2060). Remove hidden formatting."))
+              # 3. Zero-width characters anywhere in tracked text/config/code files
+              zw_chars = [ch for ch in line if ch in ZERO_WIDTH or (ch == "\ufeff" and idx > 1)]
+              if zw_chars:
+                  codes = ", ".join(sorted({f"U+{ord(ch):04X}" for ch in zw_chars}))
+                  findings.append(("warning", path, idx, "zero-width-unicode", f"Found {len(zw_chars)} invisible zero-width character(s) ({codes}). Remove hidden formatting."))
 
           # 4. Hidden HTML comments in Markdown / Agent instruction files
           if DOC_OR_AGENT_RE.search(path):
