@@ -301,3 +301,15 @@ document.getElementById('download-yaml-btn')!.addEventListener('click', () => {
 });
 
 updatePolicyPreview();
+
+const urlParams = new URLSearchParams(window.location.search);
+const presetParam = urlParams.get('preset');
+if (presetParam && PRESETS[presetParam]) {
+  const p = PRESETS[presetParam];
+  fileInput.value = p.file;
+  scopeSelect.value = p.scope;
+  contentInput.value = p.content;
+  if (urlParams.get('autorun') === '1') {
+    simForm.requestSubmit();
+  }
+}
