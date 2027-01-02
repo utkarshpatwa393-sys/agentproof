@@ -34,24 +34,23 @@ To stop all four at the PR boundary without requiring external servers, lockfile
 
 Two capabilities in **Chainguard Checks** make it uniquely suited for PR supply-chain enforcement:
 
-1. **Zero-egress microVMs by default:** Unless a check explicitly lists `network.egress` hosts, Chainguard runs it completely isolated from the internet. Both `tamper-guard` and `agent-firewall` inspect untrusted PR diffs and Markdown/JSON files in an air-gapped microVM with **zero network access**.
+1. **Zero-egress microVMs by default:** Unless a check explicitly lists `network.egress` hosts, Chainguard runs it completely isolated from the internet. `tamper-guard`, `agent-firewall`, and `secret-guard` inspect untrusted PR diffs and Markdown/JSON files in an air-gapped microVM with **zero network access**.
 2. **PR diff awareness (`CHAINGUARD_BASE_REVISION`):** Chainguard exposes the PR's base revision so checks inspect **only what the PR changed**, emitting native GitHub annotations (`::error file=...,line=...,title=...::`) directly on changed lines without flooding teams with legacy repo warnings.
 
 ---
 
 ## Architecture: Four Portable Checks in One `.chainguard/` Folder
 
-```mermaid
-flowchart LR
-  PR["GitHub Pull Request (CHAINGUARD_BASE_REVISION..HEAD)"] --> CG["Chainguard Checks microVMs"]
-  CG --> C1["slopguard (4 registries only: npm, PyPI, Cargo, Go)"]
-  CG --> C2["tamper-guard (Zero Egress: skips, TLS, lint bypass)"]
-  CG --> C3["agent-firewall (Zero Egress: Unicode tags, Bidi, MCP, GHA)"]
-  CG --> C4["secret-guard (Zero Egress: API keys, PEM, DB URIs, .env)"]
-  C1 --> GH["GitHub PR ::error Annotations + ::sandbox-summary::"]
-  C2 --> GH
-  C3 --> GH
-  C4 --> GH
+```text
+GitHub Pull Request (CHAINGUARD_BASE_REVISION..HEAD)
+  └── Chainguard Checks microVMs (.chainguard/ci/)
+        ├── slopguard      ──▶ 4 registries only (npm, PyPI, Cargo, Go)
+        ├── tamper-guard   ──▶ ZERO EGRESS (test skips, TLS, lint bypasses)
+        ├── agent-firewall ──▶ ZERO EGRESS (Unicode tags, Bidi, MCP, GHA)
+        └── secret-guard   ──▶ ZERO EGRESS (API keys, PEM, DB URIs, .env)
+              │
+              ▼
+GitHub PR ::error Annotations + ::sandbox-summary:: Table
 ```
 
 Every check in `AgentProof` runs exclusively on Chainguard's `bash`, `git`, and `python-3.13` packages using Python's standard library—no `pip install`, no external binaries, and zero repository-specific config. Copy `.chainguard/` into any JavaScript, TypeScript, Python, Rust, or Go repo and open a PR.
