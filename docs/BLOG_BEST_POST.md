@@ -137,7 +137,7 @@ Locally, `tests/test_checks.py` also extracts the exact Python scripts embedded 
 
 ## Companion Policy Studio & Adversarial Testing with Firedrill
 
-To let teams test PR diffs before pushing and export tailored `.chainguard/ci/` configs, we built **AgentProof Policy Studio** (`web/`), supporting single-file inspection, **unified multi-file `git diff` patches**, `advisory: true` rollouts, and **SARIF 2.1.0** audit downloads.
+To let teams test PR diffs before pushing and export tailored `.chainguard/ci/` configs, we built **AgentProof Policy Studio** (`web/`, live at **[utkarshpatwa393-sys.github.io/agentproof](https://utkarshpatwa393-sys.github.io/agentproof/)** — [open preloaded multi-file diff demo](https://utkarshpatwa393-sys.github.io/agentproof/?preset=multidiff&autorun=1)), supporting single-file inspection, **unified multi-file `git diff` patches**, `advisory: true` rollouts, and **SARIF 2.1.0** audit downloads.
 
 ![AgentProof Policy Studio analyzing a multi-file git diff in dark mode and flagging 4 errors across 3 files](https://raw.githubusercontent.com/utkarshpatwa393-sys/agentproof/main/docs/images/policy-studio.png)
 
@@ -167,6 +167,6 @@ cp -r agentproof/.chainguard /path/to/your-repo/
 chainctl checks validate /path/to/your-repo
 ```
 
-Start with `advisory: true` if you want non-blocking warnings first, tune `SLOPGUARD_MIN_AGE_DAYS` / `SLOPGUARD_ALLOWLIST` for internal registries, or customize your bundle inside Policy Studio (`cd web && npm install && npm run build && npm run preview`).
+Start with `advisory: true` if you want non-blocking warnings first, tune `SLOPGUARD_MIN_AGE_DAYS` / `SLOPGUARD_ALLOWLIST` for internal registries, or customize your bundle right now in the live **[AgentProof Policy Studio](https://utkarshpatwa393-sys.github.io/agentproof/)**.
 
 All four Checks, tests, Firedrill reports, and Policy Studio source are MIT-licensed at **[github.com/utkarshpatwa393-sys/agentproof](https://github.com/utkarshpatwa393-sys/agentproof)**.
