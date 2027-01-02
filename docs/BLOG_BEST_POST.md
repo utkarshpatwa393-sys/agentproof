@@ -1,22 +1,23 @@
-# Catching AI Slopsquatting, Silent Test-Skipping, and Invisible Unicode Smuggling Before Merge with Chainguard Checks
+# Catching AI Slopsquatting, Silent Test-Skipping, Credential Leaks, and Invisible Unicode Smuggling Before Merge with Chainguard Checks
 
-*By Utkarsh Patwa and Anjali Mishra — Team TwoSpot (Checkmate: The Chainguard Checks Hackathon)*
+*By Utkarsh Patwa and Anjali Mishra — Team TwoSpot ([Checkmate: The Chainguard Checks Hackathon](https://www.wemakedevs.org/hackathons/checkmate))*
 
 AI coding agents have changed how pull requests get written—and how pull requests fail.
 
-Modern CI scanners catch yesterday's bugs well: Gitleaks catches leaked AWS keys, Semgrep catches SQL injection, and OSV-Scanner catches known CVEs in lockfiles. Yet three fast-growing 2026 PR failure modes slip right past all of them and pass green:
+Modern CI scanners catch yesterday's bugs well: Semgrep catches SQL injection, and OSV-Scanner catches known CVEs in lockfiles. Yet four fast-growing 2026–2027 PR failure modes slip right past traditional CI and pass green (or require trusting third-party SaaS scanners with raw PR code):
 
 1. **AI Slopsquatting & Phantom Dependencies:** An AI coding assistant hallucinates a package name in `requirements.txt` or `package.json`, or pulls a typosquatted dependency registered **yesterday** with zero published CVEs yet. OSV-Scanner passes cleanly—or skips completely if no lockfile exists.
 2. **Silent Test & Security Sabotage ("Reward Hacking"):** Facing a failing CI check, an agent adds `test.skip(...)`, deletes `expect(...)` assertions, silences TypeScript with `@ts-ignore`, or sets `rejectUnauthorized: false` so tests turn green.
 3. **Invisible Prompt & Trojan-Source Poisoning:** A PR hides instructions inside `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, or Markdown using **Unicode Tag characters (`U+E0001..U+E007F`)**, bidirectional overrides (`CVE-2021-42574`), or `pull_request_target` head checkouts.
+4. **Hardcoded Keys, `.env` Files & DB Credentials:** Agents frequently paste live cloud keys, AI tokens, PEM private keys, or database passwords into config files or commit `.env.production`—and uploading untrusted secrets to external SaaS scanners just widens exposure.
 
-To stop all three at the PR boundary without requiring external servers, lockfile pre-steps, or language-specific setup, we built **[AgentProof](https://github.com/utkarshpatwa393-sys/agentproof)**—a drop-in **Chainguard Checks** suite plus an interactive **Policy Studio** stress-tested with **Firedrill** AI users.
+To stop all four at the PR boundary without requiring external servers, lockfile pre-steps, or language-specific setup, we built **[AgentProof](https://github.com/utkarshpatwa393-sys/agentproof)**—a drop-in **Chainguard Checks** suite plus an interactive **Policy Studio** (with **multi-file `git diff` simulation** and **SARIF 2.1.0 export**) stress-tested with **Firedrill** AI users.
 
 ---
 
 ## Why Traditional Scanners Miss These Attacks
 
-| PR Threat | Gitleaks / Semgrep / OSV-Scanner | AgentProof (Chainguard Checks) |
+| PR Threat | Traditional Scanners (OSV / Semgrep) | AgentProof (Chainguard Checks) |
 |---|---|---|
 | Hallucinated npm/PyPI/Cargo/Go dependency (`404`) | Passes (no CVE entry exists) | Fails on exact manifest file & line (`slopguard`) |
 | Brand-new slopsquatted package (`< 14` days old) | Passes (0 known CVEs yet) | Fails with exact package age in days (`slopguard`) |
@@ -25,6 +26,7 @@ To stop all three at the PR boundary without requiring external servers, lockfil
 | Agent disables TLS (`verify=False`) | Easy to miss in PR churn | Fails with exact line & fix hint (`tamper-guard`) |
 | Invisible Unicode Tags (`U+E0001..U+E007F`) in `CLAUDE.md` | Invisible in GitHub UI | Fails & decodes hidden ASCII text (`agent-firewall`) |
 | GitHub Actions `pull_request_target` + head checkout | Requires workflow audit tool | Fails with exact workflow line (`agent-firewall`) |
+| Hardcoded API/PEM keys & `.env.production` | Leaks or lacks PR diff focus | Fails in air-gapped microVM with redacted annotations (`secret-guard`) |
 
 ---
 
@@ -37,7 +39,20 @@ Two capabilities in **Chainguard Checks** make it uniquely suited for PR supply-
 
 ---
 
-## Architecture: Three Portable Checks in One `.chainguard/` Folder
+## Architecture: Four Portable Checks in One `.chainguard/` Folder
+
+```mermaid
+flowchart LR
+  PR["GitHub Pull Request (CHAINGUARD_BASE_REVISION..HEAD)"] --> CG["Chainguard Checks microVMs"]
+  CG --> C1["slopguard (4 registries only: npm, PyPI, Cargo, Go)"]
+  CG --> C2["tamper-guard (Zero Egress: skips, TLS, lint bypass)"]
+  CG --> C3["agent-firewall (Zero Egress: Unicode tags, Bidi, MCP, GHA)"]
+  CG --> C4["secret-guard (Zero Egress: API keys, PEM, DB URIs, .env)"]
+  C1 --> GH["GitHub PR ::error Annotations + ::sandbox-summary::"]
+  C2 --> GH
+  C3 --> GH
+  C4 --> GH
+```
 
 Every check in `AgentProof` runs exclusively on Chainguard's `bash`, `git`, and `python-3.13` packages using Python's standard library—no `pip install`, no external binaries, and zero repository-specific config. Copy `.chainguard/` into any JavaScript, TypeScript, Python, Rust, or Go repo and open a PR.
 
@@ -89,6 +104,10 @@ Also running with **zero network access**, `agent-firewall` scans modified files
 - **Hidden HTML Prompt Injections:** Detects HTML comments in `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, and Markdown docs containing prompt-override or exfiltration patterns.
 - **MCP & GitHub Actions Pwn-Requests:** Flags shell/unpinned `npx -y` entries in `.mcp.json`, `pull_request_target` paired with untrusted PR head checkouts, and unpinned third-party Actions.
 
+### 4. `secret-guard` — Air-Gapped Credential, Private-Key & `.env` Gate
+
+Also running with **zero network access**, `secret-guard` scans only PR diff additions (`CHAINGUARD_BASE_REVISION..HEAD`) for committed `.env` / `.env.production` files, PEM private key headers, cloud/AI/VCS/payment tokens (`AKIA...`, `AIza...`, `ghp_...`, `sk-proj-...`, `sk-ant-...`, `sk_live_...`), and database URIs containing embedded passwords—skipping `.env.example` / `placeholder` lines and **redacting values** (`AKIA...MPLE`) in annotations so CI logs never re-expose secrets.
+
 ---
 
 ## Verified Output on Real Threat Scenarios
@@ -100,7 +119,7 @@ Every check emits GitHub annotations (`::error file=...,line=...,title=...::`) c
 ::error file=requirements.txt,line=3,title=slopsquat-nonexistent::PyPI package 'agentproof-phantom-nonexistent-991122' returned 404 Not Found — possible AI hallucination / slopsquatting target.
 ```
 
-Our unit suite (`tests/test_checks.py`) extracts the exact Python scripts embedded inside `.chainguard/ci/*.yaml` and tests them end-to-end against isolated temporary Git repos—including copying `.chainguard/` into a brand-new second repository (`7/7` passing, plus `chainctl checks validate .` passing on all workflows).
+Our unit suite (`tests/test_checks.py`) extracts the exact Python scripts embedded inside `.chainguard/ci/*.yaml` and tests them end-to-end against isolated temporary Git repos—including copying `.chainguard/` into a brand-new second repository (`8/8` passing, plus `chainctl checks validate .` passing on all 4 workflows).
 
 ---
 

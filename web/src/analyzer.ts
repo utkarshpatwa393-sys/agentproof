@@ -6,7 +6,7 @@ export interface Finding {
   details: string;
 }
 
-export type Scope = 'all' | 'slopguard' | 'tamper' | 'firewall';
+export type Scope = 'all' | 'slopguard' | 'tamper' | 'firewall' | 'secret';
 
 const TOP_NPM = ['react', 'react-dom', 'next', 'typescript', 'vite', 'lodash', 'axios', 'express', 'zod', 'chalk', 'dotenv', 'uuid', 'playwright', 'vitest', 'tailwindcss'];
 const TOP_PYPI = ['requests', 'urllib3', 'numpy', 'pandas', 'fastapi', 'uvicorn', 'flask', 'django', 'pydantic', 'pytest', 'httpx', 'pyyaml', 'cryptography', 'openai', 'anthropic'];
@@ -42,6 +42,57 @@ function matchTyposquat(pkg: string, list: string[]): string | null {
 }
 
 export async function analyzeSubmission(
+  file: string,
+  content: string,
+  scope: Scope,
+  minAgeDays: number,
+  allowlist: Set<string>,
+): Promise<Finding[]> {
+  if (/^(?:diff --git |--- a\/)/m.test(content) && /^\+\+\+ b\//m.test(content)) {
+    const grouped = parseUnifiedDiffFiles(content);
+    const merged: Finding[] = [];
+    for (const [diffFile, addedLines] of grouped) {
+      const joined = addedLines.map((x) => x.text).join('\n');
+      const subFindings = await analyzeSingleTarget(diffFile, joined, scope, minAgeDays, allowlist);
+      for (const f of subFindings) {
+        const mapped = addedLines[f.line - 1]?.line ?? f.line;
+        merged.push({ ...f, line: mapped });
+      }
+    }
+    return merged;
+  }
+  return analyzeSingleTarget(file, content, scope, minAgeDays, allowlist);
+}
+
+function parseUnifiedDiffFiles(patch: string): Map<string, Array<{ line: number; text: string }>> {
+  const files = new Map<string, Array<{ line: number; text: string }>>();
+  let curFile = '';
+  let curLine = 1;
+  for (const raw of patch.split(/\r?\n/)) {
+    if (raw.startsWith('+++ b/')) {
+      curFile = raw.slice(6).trim();
+      if (curFile && !files.has(curFile)) files.set(curFile, []);
+    } else if (raw.startsWith('+++ /dev/null')) {
+      curFile = '';
+    } else if (raw.startsWith('@@ ')) {
+      const m = raw.match(/\+(\d+)/);
+      curLine = m ? Number(m[1]) : 1;
+    } else if (raw.startsWith('+') && !raw.startsWith('+++')) {
+      if (curFile) {
+        files.get(curFile)!.push({ line: curLine, text: raw.slice(1) });
+      }
+      curLine += 1;
+    }
+  }
+  return files;
+}
+
+function redactSecret(val: string): string {
+  if (val.length <= 8) return '***';
+  return `${val.slice(0, 4)}...${val.slice(-4)}`;
+}
+
+async function analyzeSingleTarget(
   file: string,
   content: string,
   scope: Scope,
@@ -170,5 +221,75 @@ export async function analyzeSubmission(
     }
   }
 
+  if (scope === 'all' || scope === 'secret') {
+    if (/(?:^|\/)\.env(?:\.(?!example$|template$|sample$|test$)[A-Za-z0-9._-]+)?$/i.test(file)) {
+      findings.push({
+        severity: 'error',
+        file,
+        line: 1,
+        rule: 'env-file-committed',
+        details: `Sensitive environment file '${file}' committed. Use '.env.example' with placeholders instead.`,
+      });
+    }
+    const placeholderRe = /your[_-]|changeme|placeholder|<[a-z0-9_-]+>|x{8,}|0{8,}/i;
+    const secretRules: Array<[string, RegExp, string]> = [
+      ['private-key-material', /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/, 'Private key header added in diff. Store keys in a secret manager.'],
+      ['cloud-provider-key', /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{35}\b/, 'Cloud credential literal detected'],
+      ['vcs-or-registry-token', /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{30,}\b|\bnpm_[A-Za-z0-9]{20,}\b/, 'VCS or package registry token detected'],
+      ['ai-or-payment-api-key', /\bsk-(?:proj-|svcacct-)[A-Za-z0-9_-]{20,}\b|\bsk-ant-[A-Za-z0-9_-]{20,}\b|\b(?:sk|rk)_live_[0-9A-Za-z]{20,}\b|\bxox[baprs]-[0-9A-Za-z-]{15,}\b/, 'AI provider, Slack, or payment API key detected'],
+      ['db-uri-credential', /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp):\/\/[^:\s/]+:([^@\s$<{]{6,})@(?!(?:localhost|127\.0\.0\.1|example(?:\.com)?|host)(?:[:/]|$))/, 'Database URI with embedded password detected'],
+    ];
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
+      if (l.includes('agentproof:allow') || placeholderRe.test(l)) continue;
+      for (const [rule, pat, baseMsg] of secretRules) {
+        const m = l.match(pat);
+        if (m) {
+          const sample = m[1] ?? m[0];
+          const details = rule === 'private-key-material' ? baseMsg : `${baseMsg} (${redactSecret(sample)}). Rotate and move to env vars.`;
+          findings.push({ severity: 'error', file, line: i + 1, rule, details });
+          break;
+        }
+      }
+    }
+  }
+
   return findings;
+}
+
+export function buildSarifReport(targetLabel: string, findings: Finding[]): string {
+  const report = {
+    version: '2.1.0',
+    $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: 'AgentProof',
+            informationUri: 'https://github.com/utkarshpatwa393-sys/agentproof',
+            version: '1.1.0',
+          },
+        },
+        invocations: [
+          {
+            executionSuccessful: findings.every((f) => f.severity !== 'error'),
+          },
+        ],
+        results: findings.map((f) => ({
+          ruleId: f.rule,
+          level: f.severity === 'error' ? 'error' : 'warning',
+          message: { text: `${f.details} (target: ${targetLabel})` },
+          locations: [
+            {
+              physicalLocation: {
+                artifactLocation: { uri: f.file },
+                region: { startLine: f.line },
+              },
+            },
+          ],
+        })),
+      },
+    ],
+  };
+  return JSON.stringify(report, null, 2);
 }

@@ -27,12 +27,14 @@
         <div class="section-head">
           <div>
             <h2 id="sim-heading">1. Live PR Threat Simulator</h2>
-            <p class="muted">Test a PR diff, dependency manifest, MCP config, or workflow against all three Chainguard Checks.</p>
+            <p class="muted">Test a PR file, unified <code>git diff</code> patch, dependency manifest, MCP config, or workflow against all four Chainguard Checks.</p>
           </div>
           <div class="preset-bar" role="group" aria-label="Load attack scenario">
             <button type="button" class="btn-secondary" data-preset="slopsquat">Slopsquat Dep</button>
             <button type="button" class="btn-secondary" data-preset="tamper">Agent Test Skip</button>
             <button type="button" class="btn-secondary" data-preset="unicode">Unicode Smuggling</button>
+            <button type="button" class="btn-secondary" data-preset="secret">Secret Leak</button>
+            <button type="button" class="btn-secondary" data-preset="multidiff">Multi-File Diff</button>
             <button type="button" class="btn-secondary" data-preset="clean">Clean PR</button>
           </div>
         </div>
@@ -58,10 +60,11 @@
             <div class="field">
               <label for="sim-check-mode">Validation scope</label>
               <select id="sim-check-mode" name="scope">
-                <option value="all">Run all 3 checks (SlopGuard + TamperGuard + AgentFirewall)</option>
+                <option value="all">Run all 4 checks (SlopGuard + TamperGuard + AgentFirewall + SecretGuard)</option>
                 <option value="slopguard">SlopGuard only (dependencies &amp; typosquats)</option>
                 <option value="tamper">TamperGuard only (test skips &amp; downgrades)</option>
                 <option value="firewall">AgentFirewall only (Unicode, prompt injection, MCP, GHA)</option>
+                <option value="secret">SecretGuard only (API keys, private keys &amp; .env leaks)</option>
               </select>
             </div>
           </div>
@@ -102,6 +105,9 @@
               <tbody id="findings-body"></tbody>
             </table>
           </div>
+          <div class="actions">
+            <button type="button" id="export-sarif-btn" class="btn-secondary">Download SARIF 2.1.0 Report</button>
+          </div>
         </div>
       </section>
 
@@ -128,6 +134,10 @@
               <label class="checkbox-row" for="cfg-firewall">
                 <input type="checkbox" id="cfg-firewall" checked />
                 <span><strong>AgentFirewall</strong> — Hidden Unicode, MCP &amp; Actions Pwn-Request</span>
+              </label>
+              <label class="checkbox-row" for="cfg-secret">
+                <input type="checkbox" id="cfg-secret" checked />
+                <span><strong>SecretGuard</strong> — Zero-egress API keys, PEM keys, DB URIs &amp; .env gate</span>
               </label>
               <label class="checkbox-row" for="cfg-advisory">
                 <input type="checkbox" id="cfg-advisory" />
@@ -161,7 +171,7 @@
           </div>
         </form>
 
-        <pre class="yaml-preview"><code id="yaml-output"></code></pre>
+        <pre class="yaml-preview" tabindex="0" role="region" aria-label="Generated Chainguard Checks YAML"><code id="yaml-output"></code></pre>
       </section>
     </main>
 
