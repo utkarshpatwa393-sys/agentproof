@@ -6,6 +6,7 @@ PR check names:
 - `presubmit / slopguard / slopguard`
 - `presubmit / tamper-guard / tamper-guard`
 - `presubmit / agent-firewall / agent-firewall`
+- `presubmit / secret-guard / secret-guard`
 
 ## What each check catches
 
@@ -19,6 +20,8 @@ PR check names:
 3. **`agent-firewall` (`.chainguard/ci/agent-firewall.yaml`) — zero network egress**
    - **Unicode Tag smuggling (`U+E0001..U+E007F`) & Trojan Source (`CVE-2021-42574`):** Detects invisible instruction smuggling (and decodes hidden ASCII tag payloads) plus bidirectional overrides.
    - **Hidden prompt injection & unsafe MCP / GitHub Actions:** Flags hidden HTML instruction comments in Markdown/agent rule files (`CLAUDE.md`, `AGENTS.md`, `.cursorrules`), shell-executing or unpinned `npx -y` MCP servers in `.mcp.json`, and `pull_request_target` head checkouts or expression script injection in `.github/workflows/*.yml`.
+4. **`secret-guard` (`.chainguard/ci/secret-guard.yaml`) — zero network egress**
+   - **Credentials, keys & `.env` files in PR diffs:** Catches newly committed `.env` / `.env.*` (ignoring `.env.example`/`.template`/`.sample`/`.test`), PEM private key headers, cloud/AI/VCS/payment keys (`AKIA...`, `AIza...`, `ghp_...`, `sk-proj-...`, `sk-ant-...`, `sk_live_...`), and database URIs with embedded passwords in an **air-gapped microVM** with redacted log output (`AKIA...MPLE`) so annotations never re-expose secrets.
 
 ## Add to any repository (copy one folder)
 
@@ -43,12 +46,13 @@ No external Python packages, lockfile pre-steps, or language toolchains are need
   - `SLOPGUARD_FAIL_AGE_DAYS` (default `"14"`)
   - `SLOPGUARD_ALLOWLIST` (comma-separated internal package names to skip)
   - `SLOPGUARD_OFFLINE` (`"1"` to disable registry lookups and run offline typosquat/hook checks only)
-- **Intentional exception (`tamper-guard.yaml`):** Add `agentproof:allow` in a comment on an intentional line to exempt it.
+- **Intentional exception (`tamper-guard.yaml`, `secret-guard.yaml`):** Add `agentproof:allow` in a comment on an intentional line to exempt it.
 
 ## Network hosts reached
 
 - `tamper-guard`: **None** (runs with zero network access).
 - `agent-firewall`: **None** (runs with zero network access).
+- `secret-guard`: **None** (runs with zero network access — secrets are never sent off-box).
 - `slopguard`: Reaches only package registries needed to verify newly added dependencies:
   - `registry.npmjs.org` (npm package metadata & creation timestamps)
   - `pypi.org` (PyPI JSON package metadata & earliest upload time)
@@ -57,7 +61,7 @@ No external Python packages, lockfile pre-steps, or language toolchains are need
 
 ## Companion Policy Studio & local verification
 
-Run the interactive PR Simulator & `.chainguard/` YAML generator locally:
+Run the interactive PR Simulator (supports both single files and unified multi-file `git diff` patches with **SARIF 2.1.0** export) & `.chainguard/` YAML generator locally:
 
 ```bash
 cd web

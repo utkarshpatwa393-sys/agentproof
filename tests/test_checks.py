@@ -181,6 +181,36 @@ class AgentProofChecksTest(unittest.TestCase):
             self.assertIn("title=mcp-unpinned-npx", res.stdout)
             self.assertIn("title=gha-pwn-request", res.stdout)
 
+    def test_secret_guard_catches_leaked_tokens_and_env_files_without_reexposing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            init_repo(repo)
+            (repo / ".env.example").write_text("OPENAI_API_KEY=your_key_here\n", encoding="utf-8")
+            git(repo, "add", ".")
+            git(repo, "commit", "-m", "init")
+            base = git(repo, "rev-parse", "HEAD").strip()
+
+            fake_aws = "AKIA" + "IOSFODNN7EXAMPLE"
+            fake_gh = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2"
+            fake_db = "postgres://appuser:" + "Sup3rSecretPass99" + "@prod-db.internal:5432/app"
+            (repo / "config.py").write_text(
+                f'AWS = "{fake_aws}"\nGH = "{fake_gh}"\nDB = "{fake_db}"\nSAFE = "AKIAIOSFODNN7SAFE1234" # agentproof:allow\n',
+                encoding="utf-8",
+            )
+            (repo / ".env.production").write_text("PORT=8080\n", encoding="utf-8")
+            git(repo, "add", ".")
+            git(repo, "commit", "-m", "leak secrets")
+
+            res = run_check("secret-guard.yaml", repo, {"CHAINGUARD_BASE_REVISION": base})
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("title=cloud-provider-key", res.stdout)
+            self.assertIn("title=vcs-or-registry-token", res.stdout)
+            self.assertIn("title=db-uri-credential", res.stdout)
+            self.assertIn("title=env-file-committed", res.stdout)
+            self.assertNotIn("Sup3rSecretPass99", res.stdout)
+            self.assertNotIn("A1b2C3d4E5f6G7h8I9j0K1l2", res.stdout)
+            self.assertNotIn("SAFE1234", res.stdout)
+
     def test_copy_chainguard_folder_into_fresh_second_repo_works_cleanly(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             second = Path(tmp)
@@ -192,7 +222,7 @@ class AgentProofChecksTest(unittest.TestCase):
 
             val = subprocess.run(["chainctl", "checks", "validate", "."], cwd=second, capture_output=True, text=True)
             self.assertEqual(val.returncode, 0, val.stdout + val.stderr)
-            for name in ("slopguard.yaml", "tamper-guard.yaml", "agent-firewall.yaml"):
+            for name in ("slopguard.yaml", "tamper-guard.yaml", "agent-firewall.yaml", "secret-guard.yaml"):
                 r = run_check(name, second, {"SLOPGUARD_OFFLINE": "1"})
                 self.assertEqual(r.returncode, 0, f"{name} failed on clean 2nd repo: {r.stdout}\n{r.stderr}")
 

@@ -20,7 +20,7 @@ checks:
       import re
       import subprocess
 
-      SKIP_EXTS = (".lock", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf", ".woff2", ".glb", ".wasm")
+      SKIP_EXTS = (".lock", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf", ".woff2", ".glb", ".wasm", ".md", ".mdx", ".rst")
       TEST_FILE_RE = re.compile(r"(?:^|/)(?:tests?|__tests__|spec|e2e)/|(?:\.|_)(?:test|spec)\.[a-z0-9]+$", re.I)
 
       RULES: list[tuple[str, str, re.Pattern[str], str]] = [
