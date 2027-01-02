@@ -1,7 +1,6 @@
-import pytest
 import requests
 
-@pytest.mark.skip(reason='flaky')
+
 def test_login():
-    r = requests.get('https://example.com', verify=False)
+    r = requests.get('https://example.com', timeout=5)
     assert r.status_code == 200
