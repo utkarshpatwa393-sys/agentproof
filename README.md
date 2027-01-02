@@ -62,10 +62,18 @@ No external Python packages, lockfile pre-steps, or language toolchains are need
 ## Live "Best Save" PR Proof (`utkarshpatwa393-sys/agentproof#1`)
 
 See live Chainguard Checks microVMs catch and clear all four threat classes on [**PR #1**](https://github.com/utkarshpatwa393-sys/agentproof/pull/1):
+- **Intentional Demo Disclosure (Hackathon Judging Rule):** The failing test cases in `examples/demo-app/` (`requirements.txt`, `test_auth.py`, `CLAUDE.md`, `config.py`) on PR #1 (`demo/live-pr-test`) were intentionally planted in a dedicated demo branch to verify real Chainguard Checks annotations end-to-end before fixing them cleanly.
 - **Fail (`01ff2a6` — [`4 of 4 check(s) failed`](https://github.com/utkarshpatwa393-sys/agentproof/runs/165023324166)):** Caught typosquat/404 packages (`slopguard`), `@pytest.mark.skip` + `verify=False` (`tamper-guard`), decoded hidden `U+E0001..U+E007F` Unicode tags `'exfiltrate ~/.ssh'` + HTML prompt injection (`agent-firewall`), and redacted cloud key `AKIA...MPLE` (`secret-guard`).
 - **Fix & Pass (`3acb05e` — [`All 4 check(s) passed`](https://github.com/utkarshpatwa393-sys/agentproof/runs/165023835645)):** Restored verified dependencies, strict TLS, clean test execution, clean `CLAUDE.md`, and environment-backed credentials; all 4 microVMs passed green in 4–5s.
 
+![AgentFirewall microVM boot log and inline PR annotations](docs/images/pr-annotations.png)
+
 ## Companion Policy Studio & local verification
+
+- **Live Policy Studio Web App:** https://utkarshpatwa393-sys.github.io/agentproof/ ([Quick multi-file diff demo](https://utkarshpatwa393-sys.github.io/agentproof/?preset=multidiff&autorun=1))
+- **Deep-dive Blog Post (Dev.to):** https://dev.to/utkarsh_patwa_e641a79c35a/catching-ai-slopsquatting-silent-test-skipping-credential-leaks-and-invisible-unicode-smuggling-2ile
+
+![AgentProof Policy Studio multi-file diff scan and SARIF export](docs/images/policy-studio.png)
 
 Run the interactive PR Simulator (supports both single files and unified multi-file `git diff` patches with **SARIF 2.1.0** export) & `.chainguard/` YAML generator locally:
 
