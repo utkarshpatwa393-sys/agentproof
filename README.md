@@ -97,6 +97,7 @@ Policy Studio (`web/`) was tested with Firedrill AI users (`2` users per run, `-
 - **Run 1 (`ab46c797`):** Caught stale preset results and placeholder `echo` commands in generated YAML ([docs/firedrill-run1-before.pdf](docs/firedrill-run1-before.pdf)).
 - **Run 2 (`e96ab1ec`):** Caught missed `U+200B` zero-width space in the web simulator and CSS grid horizontal overflow from long embedded YAML lines ([docs/firedrill-run2-bug.pdf](docs/firedrill-run2-bug.pdf)).
 - **Run 3 (`e37fbf51`):** `2 of 2` AI users completed all presets, policy customization, and `agentproof.yaml` download cleanly ([docs/firedrill-run3-pass.pdf](docs/firedrill-run3-pass.pdf)).
+- **Run 4 ([`178e2f8e`](https://app.firedrill.run/simulations/178e2f8e-a811-4af7-8e20-a21177bfab97/results)) on Live GitHub Pages:** `2 of 2` AI users (`Folake` and `Nuno`) verified **Multi-File Diff**, **Secret Leak**, **SARIF 2.1.0 download**, **Advisory mode**, and **SecretGuard** YAML toggling live at `https://utkarshpatwa393-sys.github.io/agentproof/` ([docs/firedrill-run4-live.pdf](docs/firedrill-run4-live.pdf)).
 
 ## License
 

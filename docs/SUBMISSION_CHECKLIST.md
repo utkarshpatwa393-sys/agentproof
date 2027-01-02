@@ -12,7 +12,7 @@
   - **Failing Run (`01ff2a6` — 4/4 caught):** https://github.com/utkarshpatwa393-sys/agentproof/runs/165023324166
   - **Passing Run (`3acb05e` — 4/4 passed):** https://github.com/utkarshpatwa393-sys/agentproof/runs/165023835645
 - **Published Blog Post (Dev.to):** https://dev.to/utkarsh_patwa_e641a79c35a/catching-ai-slopsquatting-silent-test-skipping-credential-leaks-and-invisible-unicode-smuggling-2ile
-- **Firedrill Verification (`Run 3` — 2/2 passed):** https://app.firedrill.run/simulations/e37fbf51-540f-40c0-9a05-5362746c5bf5/results (plus PDFs in `docs/firedrill-run*.pdf`)
+- **Firedrill Verification (`Run 4` on Live Site — `2/2` passed):** https://app.firedrill.run/simulations/178e2f8e-a811-4af7-8e20-a21177bfab97/results (PDF: `docs/firedrill-run4-live.pdf`; earlier iterative Runs 1–3 including `e37fbf51` in `docs/firedrill-run*.pdf`)
 
 ## Mandatory Hackathon-Week Roadmap (`28–31 Jan 2027 IST`, Rules 07 & 10)
 Because Checkmate judges require **significant hackathon-week updates** (Rule 07) and **one "best save" PR from hackathon week** (Rule 10):
