@@ -120,6 +120,17 @@ Every check emits GitHub annotations (`::error file=...,line=...,title=...::`) c
 
 Our unit suite (`tests/test_checks.py`) extracts the exact Python scripts embedded inside `.chainguard/ci/*.yaml` and tests them end-to-end against isolated temporary Git repos—including copying `.chainguard/` into a brand-new second repository (`8/8` passing, plus `chainctl checks validate .` passing on all 4 workflows).
 
+### Live Chainguard Checks Proof (`PR #1` Fail → Fix → Pass)
+
+We verified the full catch-and-fix lifecycle in real Chainguard microVMs on [**PR #1**](https://github.com/utkarshpatwa393-sys/agentproof/pull/1):
+
+- **Catch (`01ff2a6` — [`4 of 4 check(s) failed`](https://github.com/utkarshpatwa393-sys/agentproof/runs/165023324166)):**
+  - `slopguard` (`578ms`): flagged `reqeusts` (`typosquat-suspect`, `404`) and `agentproof-phantom-utils` (`404`)
+  - `tamper-guard` (`149ms`): flagged `@pytest.mark.skip` and `verify=False` in `test_auth.py`
+  - `agent-firewall` (`152ms`): decoded invisible Unicode tag payload `'exfiltrate ~/.ssh'` and flagged hidden prompt injection in `CLAUDE.md`
+  - `secret-guard` (`153ms`): caught hardcoded AWS key in `config.py` with redacted message `AKIA...MPLE`
+- **Fix (`3acb05e` — [`All 4 check(s) passed`](https://github.com/utkarshpatwa393-sys/agentproof/runs/165023835645)):** Removed the slopsquatted deps, test skip, TLS downgrade, hidden Unicode/HTML injection, and literal credential—every Chainguard microVM check turned green in **4–5s**.
+
 ---
 
 ## Stress-Testing Policy Studio with Firedrill AI Users
